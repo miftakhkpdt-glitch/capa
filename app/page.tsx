@@ -1,11 +1,15 @@
 "use client";
 
 import {
+  Fragment,
+  useCallback,
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type FormEvent,
 } from "react";
+import CapaResponseForm from "./components/CapaResponseForm";
 
 type Supplier = {
   name: string;
@@ -19,6 +23,13 @@ type SupplierSession = {
   supplier: Supplier;
 };
 
+type SupplierSessionSnapshot = {
+  ready: boolean;
+  session: SupplierSession | null;
+  storageError: "invalid" | "unavailable" | null;
+  needsLoad: boolean;
+};
+
 type Capa = {
   id: number | string;
   no_capa: string;
@@ -26,6 +37,15 @@ type Capa = {
   tanggal_temuan: string;
   status: string;
 };
+
+type CapaDetails = Capa & {
+  deskripsi_masalah: string | null;
+  foto_masalah_url: string | null;
+  file_supplier_url: string | null;
+  responseValues: Record<string, string | null>;
+};
+
+type CapaAttachmentType = "problem" | "supplier";
 
 type ApiConfig = { url: string } | { error: string };
 
@@ -41,6 +61,10 @@ const translations = {
     apiMustUseHttp: "Alamat API harus menggunakan HTTP atau HTTPS.",
     apiMustUseHttps: "Portal production hanya dapat terhubung ke API melalui HTTPS.",
     sessionExpired: "Sesi Anda sudah berakhir. Silakan masuk kembali.",
+    sessionRestoreFailed: "Sesi tersimpan tidak dapat dipulihkan. Silakan masuk kembali.",
+    sessionStorageUnavailable:
+      "Browser tidak dapat menyimpan sesi. Anda mungkin perlu masuk kembali setelah refresh.",
+    restoringSession: "Memulihkan sesi Anda...",
     cannotReachApi:
       "Tidak dapat menghubungi API CAPA. Periksa alamat API, koneksi, dan konfigurasi CORS.",
     invalidCapaResponse: "Respons daftar CAPA dari server tidak valid.",
@@ -78,6 +102,30 @@ const translations = {
       `Grafik status CAPA: ${open} belum ditutup, ${closed} ditutup.`,
     statusChartEmpty: "Grafik akan terisi setelah CAPA tersedia.",
     statusChartLoading: "Memuat data grafik...",
+    viewDetails: "Rincian",
+    hideDetails: "Tutup rincian",
+    actions: "Tindakan",
+    respondToCapa: "Isi tanggapan",
+    reviseCapaResponse: "Revisi tanggapan",
+    closeResponseForm: "Tutup form tanggapan",
+    capaDetails: "Rincian CAPA",
+    loadingDetails: "Memuat rincian CAPA...",
+    detailsLoadFailed: "Rincian CAPA tidak dapat dimuat.",
+    invalidDetailsResponse: "Respons rincian CAPA dari server tidak valid.",
+    problemDescription: "Deskripsi masalah",
+    attachments: "Lampiran",
+    problemPhoto: "Foto temuan",
+    supplierFile: "File jawaban supplier",
+    openFile: "Buka file",
+    openProblemPhoto: "Buka foto temuan",
+    openSupplierFile: "Buka file jawaban supplier",
+    openingFile: "Membuka file...",
+    noDescription: "Tidak ada deskripsi.",
+    noAttachments: "Belum ada file yang dilampirkan pada CAPA ini.",
+    attachmentOpenFailed: "File tidak dapat dibuka.",
+    invalidAttachmentUrl: "Alamat file tidak valid.",
+    popupBlocked: "Browser memblokir tab file. Izinkan pop-up lalu coba lagi.",
+    unsupportedFile: "Format ini akan diunduh karena tidak dapat ditampilkan di browser.",
     capaList: "Daftar CAPA",
     displayedCount: (count: number) => `${count} ditampilkan`,
     capaDescription: "Informasi temuan dan tindak lanjut yang terkait dengan akun Anda.",
@@ -120,6 +168,10 @@ const translations = {
     apiMustUseHttp: "The API address must use HTTP or HTTPS.",
     apiMustUseHttps: "The production portal can only connect to the API over HTTPS.",
     sessionExpired: "Your session has expired. Please sign in again.",
+    sessionRestoreFailed: "The saved session could not be restored. Please sign in again.",
+    sessionStorageUnavailable:
+      "Your browser could not save the session. You may need to sign in again after refreshing.",
+    restoringSession: "Restoring your session...",
     cannotReachApi:
       "Unable to reach the CAPA API. Check the API address, connection, and CORS configuration.",
     invalidCapaResponse: "The server returned an invalid CAPA list response.",
@@ -156,6 +208,30 @@ const translations = {
       `CAPA status chart: ${open} not closed, ${closed} closed.`,
     statusChartEmpty: "The chart will populate when CAPA data is available.",
     statusChartLoading: "Loading chart data...",
+    viewDetails: "Details",
+    hideDetails: "Hide details",
+    actions: "Action",
+    respondToCapa: "Respond to CAPA",
+    reviseCapaResponse: "Revise response",
+    closeResponseForm: "Close response form",
+    capaDetails: "CAPA details",
+    loadingDetails: "Loading CAPA details...",
+    detailsLoadFailed: "CAPA details could not be loaded.",
+    invalidDetailsResponse: "The server returned an invalid CAPA details response.",
+    problemDescription: "Problem description",
+    attachments: "Attachments",
+    problemPhoto: "Finding photo",
+    supplierFile: "Supplier response file",
+    openFile: "Open file",
+    openProblemPhoto: "Open finding photo",
+    openSupplierFile: "Open supplier response file",
+    openingFile: "Opening file...",
+    noDescription: "No description provided.",
+    noAttachments: "No files are attached to this CAPA.",
+    attachmentOpenFailed: "The file could not be opened.",
+    invalidAttachmentUrl: "The file URL is invalid.",
+    popupBlocked: "Your browser blocked the file tab. Allow pop-ups and try again.",
+    unsupportedFile: "This format will be downloaded because it cannot be previewed in the browser.",
     capaList: "CAPA list",
     displayedCount: (count: number) => `${count} displayed`,
     capaDescription: "Findings and follow-up information associated with your account.",
@@ -193,6 +269,15 @@ type Language = keyof typeof translations;
 
 const languageStorageKey = "capa-portal-language";
 const languageChangeEvent = "capa-portal-language-change";
+const supplierSessionStorageKey = "capa-supplier-session";
+const supplierSessionChangeEvent = "capa-supplier-session-change";
+const serverSupplierSessionSnapshot: SupplierSessionSnapshot = {
+  ready: false,
+  session: null,
+  storageError: null,
+  needsLoad: false,
+};
+let cachedSupplierSessionSnapshot: SupplierSessionSnapshot | null = null;
 
 function subscribeToLanguagePreference(onChange: () => void) {
   window.addEventListener("storage", onChange);
@@ -304,6 +389,118 @@ function parseLoginResponse(payload: unknown): SupplierSession | null {
   };
 }
 
+function getSupplierSessionSnapshot(): SupplierSessionSnapshot {
+  if (cachedSupplierSessionSnapshot) return cachedSupplierSessionSnapshot;
+
+  let serializedSession: string | null;
+  try {
+    serializedSession = window.sessionStorage.getItem(supplierSessionStorageKey);
+  } catch {
+    cachedSupplierSessionSnapshot = {
+      ready: true,
+      session: null,
+      storageError: "unavailable",
+      needsLoad: false,
+    };
+    return cachedSupplierSessionSnapshot;
+  }
+
+  if (!serializedSession) {
+    cachedSupplierSessionSnapshot = {
+      ready: true,
+      session: null,
+      storageError: null,
+      needsLoad: false,
+    };
+    return cachedSupplierSessionSnapshot;
+  }
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(serializedSession);
+  } catch {
+    cachedSupplierSessionSnapshot = {
+      ready: true,
+      session: null,
+      storageError: "invalid",
+      needsLoad: false,
+    };
+    return cachedSupplierSessionSnapshot;
+  }
+
+  const session = parseLoginResponse(payload);
+  cachedSupplierSessionSnapshot = {
+    ready: true,
+    session,
+    storageError:
+      session && !Number.isNaN(Date.parse(session.expires_at)) ? null : "invalid",
+    needsLoad:
+      session !== null && !Number.isNaN(Date.parse(session.expires_at)),
+  };
+  return cachedSupplierSessionSnapshot;
+}
+
+function subscribeToSupplierSession(onChange: () => void) {
+  window.addEventListener("storage", onChange);
+  window.addEventListener(supplierSessionChangeEvent, onChange);
+
+  return () => {
+    window.removeEventListener("storage", onChange);
+    window.removeEventListener(supplierSessionChangeEvent, onChange);
+  };
+}
+
+function getServerSupplierSessionSnapshot(): SupplierSessionSnapshot {
+  return serverSupplierSessionSnapshot;
+}
+
+function storeSupplierSession(session: SupplierSession): boolean {
+  let storageError: SupplierSessionSnapshot["storageError"] = null;
+  try {
+    window.sessionStorage.setItem(
+      supplierSessionStorageKey,
+      JSON.stringify(session),
+    );
+  } catch {
+    storageError = "unavailable";
+  }
+
+  cachedSupplierSessionSnapshot = {
+    ready: true,
+    session,
+    storageError,
+    needsLoad: false,
+  };
+  window.dispatchEvent(new Event(supplierSessionChangeEvent));
+  return storageError === null;
+}
+
+function removeStoredSupplierSession(): boolean {
+  let storageError: SupplierSessionSnapshot["storageError"] = null;
+  try {
+    window.sessionStorage.removeItem(supplierSessionStorageKey);
+  } catch {
+    storageError = "unavailable";
+  }
+
+  cachedSupplierSessionSnapshot = {
+    ready: true,
+    session: null,
+    storageError,
+    needsLoad: false,
+  };
+  window.dispatchEvent(new Event(supplierSessionChangeEvent));
+  return storageError === null;
+}
+
+function markStoredSupplierSessionLoaded() {
+  const snapshot = cachedSupplierSessionSnapshot ?? getSupplierSessionSnapshot();
+  if (!snapshot.needsLoad) return;
+
+  cachedSupplierSessionSnapshot = { ...snapshot, needsLoad: false };
+  window.dispatchEvent(new Event(supplierSessionChangeEvent));
+}
+
 function parseCapaResponse(payload: unknown): Capa[] | null {
   if (!isRecord(payload) || !Array.isArray(payload.data)) return null;
 
@@ -316,6 +513,85 @@ function parseCapaResponse(payload: unknown): Capa[] | null {
     typeof item.status === "string";
 
   return payload.data.every(isCapa) ? payload.data : null;
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
+}
+
+const responseValueFields = [
+  "nama_produk",
+  "no_lot",
+  "tanggal_produksi_shift",
+  "no_mesin_line",
+  "history_man",
+  "history_machine",
+  "history_method",
+  "history_mold",
+  "history_material",
+  "history_env",
+  "containment_action",
+  "root_cause_category",
+  "why_1",
+  "why_2",
+  "why_3",
+  "why_4",
+  "why_5",
+  "kondisi_std",
+  "kondisi_act",
+  "verifikasi",
+  "kesimpulan_verifikasi",
+  "root_cause",
+  "corrective_action",
+  "preventive_action",
+  "val_hasil_ca",
+  "val_status_ca",
+  "val_pic_ca",
+  "val_hasil_pa",
+  "val_status_pa",
+  "val_pic_pa",
+  "doc_types",
+  "deskripsi_dokumen",
+  "doc_plan_date",
+  "doc_act_date",
+  "control_chart",
+  "team_celebration",
+  "pic_supplier",
+  "tanggal_implementasi",
+] as const;
+
+function parseCapaDetails(payload: unknown): CapaDetails | null {
+  if (!isRecord(payload) || !isRecord(payload.data)) return null;
+
+  const capa = parseCapaResponse({ data: [payload.data] })?.[0];
+  const details = payload.data;
+  if (
+    !capa ||
+    !isNullableString(details.deskripsi_masalah) ||
+    !isNullableString(details.foto_masalah_url) ||
+    !isNullableString(details.file_supplier_url)
+  ) {
+    return null;
+  }
+
+  const responseValues: Record<string, string | null> = {};
+  for (const field of responseValueFields) {
+    const value = details[field];
+    if (value !== undefined && !isNullableString(value)) return null;
+    responseValues[field] = typeof value === "string" ? value : null;
+  }
+
+  return {
+    ...capa,
+    deskripsi_masalah: details.deskripsi_masalah,
+    foto_masalah_url: details.foto_masalah_url,
+    file_supplier_url: details.file_supplier_url,
+    responseValues,
+  };
+}
+
+function isSessionExpired(expiresAt: string): boolean {
+  return Date.parse(expiresAt) <= Date.now();
 }
 
 function formatDate(value: string, language: Language): string {
@@ -344,23 +620,63 @@ export default function Home() {
     getLanguagePreference,
     getServerLanguagePreference,
   );
+  const sessionSnapshot = useSyncExternalStore(
+    subscribeToSupplierSession,
+    getSupplierSessionSnapshot,
+    getServerSupplierSessionSnapshot,
+  );
+  const session = sessionSnapshot.session;
+  const isRestoringSession = !sessionSnapshot.ready;
+  const sessionStorageMessage =
+    sessionSnapshot.storageError === "invalid"
+      ? translations[language].sessionRestoreFailed
+      : sessionSnapshot.storageError === "unavailable"
+        ? translations[language].sessionStorageUnavailable
+        : null;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [session, setSession] = useState<SupplierSession | null>(null);
   const [capas, setCapas] = useState<Capa[]>([]);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [capaError, setCapaError] = useState<string | null>(null);
+  const [expandedCapaId, setExpandedCapaId] = useState<Capa["id"] | null>(null);
+  const [responseFormCapaId, setResponseFormCapaId] = useState<Capa["id"] | null>(null);
+  const [capaDetails, setCapaDetails] = useState<CapaDetails | null>(null);
+  const [isLoadingDetails, setIsLoadingDetails] = useState(false);
+  const [detailsError, setDetailsError] = useState<string | null>(null);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
+  const [isOpeningAttachment, setIsOpeningAttachment] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isLoadingCapas, setIsLoadingCapas] = useState(false);
+  const didLoadStoredSession = useRef(false);
   const text = translations[language];
+  const sessionPersistenceWarning = session ? sessionStorageMessage : null;
+  const visibleLoginError =
+    loginError ?? (!session ? sessionStorageMessage : null);
+
+  const clearPersistedSession = useCallback(() => {
+    removeStoredSupplierSession();
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = language;
   }, [language]);
 
-  async function loadCapas(activeSession: SupplierSession, apiBaseUrl: string) {
+  const loadCapas = useCallback(async (
+    activeSession: SupplierSession,
+    apiConfig: ApiConfig,
+  ) => {
+    if ("error" in apiConfig) {
+      setCapaError(apiConfig.error);
+      return;
+    }
+
     if (Date.parse(activeSession.expires_at) <= Date.now()) {
-      setSession(null);
+      clearPersistedSession();
+      setCapas([]);
+      setExpandedCapaId(null);
+      setResponseFormCapaId(null);
+      setCapaDetails(null);
       setLoginError(text.sessionExpired);
       return;
     }
@@ -371,7 +687,7 @@ export default function Home() {
     try {
       let response: Response;
       try {
-        response = await fetch(`${apiBaseUrl}/api/supplier/capas`, {
+        response = await fetch(`${apiConfig.url}/api/supplier/capas`, {
           headers: {
             Accept: "application/json",
             Authorization: `${activeSession.token_type} ${activeSession.token}`,
@@ -392,8 +708,11 @@ export default function Home() {
       }
 
       if (response.status === 401) {
-        setSession(null);
+        clearPersistedSession();
         setCapas([]);
+        setExpandedCapaId(null);
+        setResponseFormCapaId(null);
+        setCapaDetails(null);
         setLoginError(text.sessionExpired);
         return;
       }
@@ -414,7 +733,21 @@ export default function Home() {
     } finally {
       setIsLoadingCapas(false);
     }
-  }
+  }, [clearPersistedSession, text]);
+
+  useEffect(() => {
+    if (
+      !session ||
+      !sessionSnapshot.needsLoad ||
+      didLoadStoredSession.current
+    ) {
+      return;
+    }
+
+    didLoadStoredSession.current = true;
+    markStoredSupplierSessionLoaded();
+    void loadCapas(session, resolveApiBaseUrl(language));
+  }, [language, loadCapas, session, sessionSnapshot.needsLoad]);
 
   async function handleLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -477,29 +810,264 @@ export default function Home() {
     }
 
     setPassword("");
-    setSession(authenticatedSupplier);
-    await loadCapas(authenticatedSupplier, apiConfig.url);
+    storeSupplierSession(authenticatedSupplier);
+    await loadCapas(authenticatedSupplier, apiConfig);
   }
 
   async function handleRefreshCapas() {
     if (!session) return;
 
-    const apiConfig = resolveApiBaseUrl(language);
-    if ("error" in apiConfig) {
-      setCapaError(apiConfig.error);
+    setExpandedCapaId(null);
+    setResponseFormCapaId(null);
+    setCapaDetails(null);
+    setDetailsError(null);
+    setAttachmentError(null);
+    setAttachmentNotice(null);
+
+    await loadCapas(session, resolveApiBaseUrl(language));
+  }
+
+  async function handleToggleCapaDetails(capa: Capa) {
+    if (isLoadingDetails) return;
+    if (expandedCapaId === capa.id) {
+      setExpandedCapaId(null);
+      setResponseFormCapaId(null);
+      setCapaDetails(null);
+      setDetailsError(null);
+      setAttachmentError(null);
+      setAttachmentNotice(null);
+      return;
+    }
+    if (!session) return;
+
+    setExpandedCapaId(capa.id);
+    setResponseFormCapaId(null);
+    setCapaDetails(null);
+    setDetailsError(null);
+    setAttachmentError(null);
+    setAttachmentNotice(null);
+
+    if (isSessionExpired(session.expires_at)) {
+      clearPersistedSession();
+      setCapas([]);
+      setExpandedCapaId(null);
+      setResponseFormCapaId(null);
+      setCapaDetails(null);
+      setLoginError(text.sessionExpired);
       return;
     }
 
-    await loadCapas(session, apiConfig.url);
+    const apiConfig = resolveApiBaseUrl(language);
+    if ("error" in apiConfig) {
+      setDetailsError(apiConfig.error);
+      return;
+    }
+
+    setIsLoadingDetails(true);
+    try {
+      let response: Response;
+      try {
+        response = await fetch(
+          `${apiConfig.url}/api/supplier/capas/${encodeURIComponent(String(capa.id))}`,
+          {
+            headers: {
+              Accept: "application/json",
+              Authorization: `${session.token_type} ${session.token}`,
+            },
+            cache: "no-store",
+          },
+        );
+      } catch {
+        setDetailsError(text.cannotReachApi);
+        return;
+      }
+
+      let payload: unknown;
+      try {
+        payload = await response.json();
+      } catch {
+        setDetailsError(text.invalidDetailsResponse);
+        return;
+      }
+
+      if (response.status === 401) {
+        clearPersistedSession();
+        setCapas([]);
+        setExpandedCapaId(null);
+        setResponseFormCapaId(null);
+        setCapaDetails(null);
+        setLoginError(text.sessionExpired);
+        return;
+      }
+      if (!response.ok) {
+        setDetailsError(getApiMessage(payload) ?? text.detailsLoadFailed);
+        return;
+      }
+
+      const details = parseCapaDetails(payload);
+      if (!details) {
+        setDetailsError(text.invalidDetailsResponse);
+        return;
+      }
+
+      setCapaDetails(details);
+    } finally {
+      setIsLoadingDetails(false);
+    }
+  }
+
+  async function handleOpenCapaAttachment(
+    attachmentUrl: string,
+    type: CapaAttachmentType,
+    capaId: Capa["id"],
+    capaNumber: string,
+  ) {
+    if (!session || isOpeningAttachment) return;
+    setAttachmentError(null);
+    setAttachmentNotice(null);
+
+    if (isSessionExpired(session.expires_at)) {
+      clearPersistedSession();
+      setCapas([]);
+      setExpandedCapaId(null);
+      setResponseFormCapaId(null);
+      setCapaDetails(null);
+      setLoginError(text.sessionExpired);
+      return;
+    }
+
+    const apiConfig = resolveApiBaseUrl(language);
+    if ("error" in apiConfig) {
+      setAttachmentError(apiConfig.error);
+      return;
+    }
+
+    const apiBase = new URL(apiConfig.url);
+    let fileUrl: URL;
+    try {
+      fileUrl = new URL(attachmentUrl, apiBase);
+    } catch {
+      setAttachmentError(text.invalidAttachmentUrl);
+      return;
+    }
+    if (
+      fileUrl.origin !== apiBase.origin ||
+      fileUrl.pathname !==
+        new URL(
+          `${apiConfig.url}/api/supplier/capas/${encodeURIComponent(String(capaId))}/attachments/${type}`,
+        ).pathname ||
+      fileUrl.search ||
+      fileUrl.hash
+    ) {
+      setAttachmentError(text.invalidAttachmentUrl);
+      return;
+    }
+
+    const fileWindow = window.open("about:blank", "_blank");
+    if (!fileWindow) {
+      setAttachmentError(text.popupBlocked);
+      return;
+    }
+    fileWindow.opener = null;
+    setIsOpeningAttachment(true);
+
+    try {
+      let response: Response;
+      try {
+        response = await fetch(fileUrl, {
+          headers: {
+            Accept: "*/*",
+            Authorization: `${session.token_type} ${session.token}`,
+          },
+          cache: "no-store",
+        });
+      } catch {
+        fileWindow.close();
+        setAttachmentError(text.cannotReachApi);
+        return;
+      }
+
+      if (response.status === 401) {
+        fileWindow.close();
+        clearPersistedSession();
+        setCapas([]);
+        setExpandedCapaId(null);
+        setResponseFormCapaId(null);
+        setCapaDetails(null);
+        setLoginError(text.sessionExpired);
+        return;
+      }
+      if (!response.ok) {
+        fileWindow.close();
+        setAttachmentError(`${text.attachmentOpenFailed} (HTTP ${response.status}).`);
+        return;
+      }
+
+      let blob: Blob;
+      try {
+        blob = await response.blob();
+      } catch {
+        fileWindow.close();
+        setAttachmentError(text.attachmentOpenFailed);
+        return;
+      }
+
+      const contentType = (response.headers.get("content-type") ?? "")
+        .split(";")[0]
+        .trim()
+        .toLowerCase();
+      const objectUrl = URL.createObjectURL(blob);
+      if (
+        contentType === "application/pdf" ||
+        ["image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp"].includes(
+          contentType,
+        )
+      ) {
+        fileWindow.location.replace(objectUrl);
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+        return;
+      }
+
+      fileWindow.close();
+      const extensions: Record<string, string> = {
+        "application/msword": ".doc",
+        "application/vnd.ms-excel": ".xls",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+          ".docx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
+          ".xlsx",
+        "text/csv": ".csv",
+        "text/plain": ".txt",
+      };
+      const safeCapaNumber = capaNumber.replace(/[^a-zA-Z0-9._-]+/g, "_");
+      const downloadLink = document.createElement("a");
+      downloadLink.href = objectUrl;
+      downloadLink.download = `${safeCapaNumber}-${type}${extensions[contentType] ?? ""}`;
+      document.body.append(downloadLink);
+      downloadLink.click();
+      downloadLink.remove();
+      setAttachmentNotice(text.unsupportedFile);
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+    } finally {
+      setIsOpeningAttachment(false);
+    }
   }
 
   async function handleLogout() {
     if (!session) return;
 
     const activeSession = session;
-    setSession(null);
+    const storedSessionRemoved = removeStoredSupplierSession();
     setCapas([]);
-    setLoginError(null);
+    setExpandedCapaId(null);
+    setResponseFormCapaId(null);
+    setCapaDetails(null);
+    setDetailsError(null);
+    setAttachmentError(null);
+    setAttachmentNotice(null);
+    setLoginError(
+      storedSessionRemoved ? null : text.sessionStorageUnavailable,
+    );
 
     const apiConfig = resolveApiBaseUrl(language);
     if ("error" in apiConfig) {
@@ -529,6 +1097,17 @@ export default function Home() {
     }
   }
 
+  if (isRestoringSession) {
+    return (
+      <main className="supplier-page">
+        <div className="capa-empty-state" role="status">
+          <span className="capa-loading-spinner" aria-hidden="true" />
+          <p>{text.restoringSession}</p>
+        </div>
+      </main>
+    );
+  }
+
   if (session) {
     const closedCapaCount = capas.filter(
       (capa) => capa.status.trim().toLowerCase() === "closed",
@@ -540,6 +1119,7 @@ export default function Home() {
       capas.length === 0 ? 0 : (openCapaCount / capas.length) * chartCircumference;
     const closedChartLength =
       capas.length === 0 ? 0 : (closedCapaCount / capas.length) * chartCircumference;
+    const responseApiConfig = resolveApiBaseUrl(language);
 
     return (
       <main className="dashboard-page">
@@ -574,6 +1154,12 @@ export default function Home() {
               </button>
             </div>
           </header>
+
+          {sessionPersistenceWarning ? (
+            <p className="api-error" role="alert">
+              {sessionPersistenceWarning}
+            </p>
+          ) : null}
 
           <section className="dashboard-content">
             <section className="dashboard-hero" aria-labelledby="dashboard-heading">
@@ -824,28 +1410,227 @@ export default function Home() {
                           <th>{text.issueTopic}</th>
                           <th>{text.findingDate}</th>
                           <th>{text.status}</th>
+                          <th>{text.actions}</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {capas.map((capa) => (
-                          <tr key={capa.id}>
-                            <td className="capa-number">{capa.no_capa}</td>
-                            <td>{capa.tema_masalah}</td>
-                            <td>{formatDate(capa.tanggal_temuan, language)}</td>
-                            <td>
-                              <span
-                                className={
-                                  capa.status.trim().toLowerCase() === "closed"
-                                    ? "capa-status is-closed"
-                                    : "capa-status is-open"
-                                }
-                              >
-                                <span className="capa-status-dot" />
-                                {formatCapaStatus(capa.status, language)}
-                              </span>
-                            </td>
-                          </tr>
-                        ))}
+                        {capas.map((capa) => {
+                          const isExpanded = expandedCapaId === capa.id;
+                          const canRespond = capa.status.trim().toLowerCase() !== "closed";
+                          const isResponseFormOpen = responseFormCapaId === capa.id;
+                          const detailsPanelId = `capa-details-${String(capa.id).replace(
+                            /[^a-zA-Z0-9_-]/g,
+                            "-",
+                          )}`;
+
+                          return (
+                            <Fragment key={capa.id}>
+                              <tr>
+                                <td className="capa-number">{capa.no_capa}</td>
+                                <td>{capa.tema_masalah}</td>
+                                <td>{formatDate(capa.tanggal_temuan, language)}</td>
+                                <td>
+                                  <span
+                                    className={
+                                      capa.status.trim().toLowerCase() === "closed"
+                                        ? "capa-status is-closed"
+                                        : "capa-status is-open"
+                                    }
+                                  >
+                                    <span className="capa-status-dot" />
+                                    {formatCapaStatus(capa.status, language)}
+                                  </span>
+                                </td>
+                                <td>
+                                  <button
+                                    className="capa-details-toggle"
+                                    type="button"
+                                    aria-expanded={isExpanded}
+                                    aria-controls={isExpanded ? detailsPanelId : undefined}
+                                    disabled={isLoadingDetails}
+                                    onClick={() => void handleToggleCapaDetails(capa)}
+                                  >
+                                    {isExpanded ? text.hideDetails : text.viewDetails}
+                                  </button>
+                                </td>
+                              </tr>
+                              {isExpanded ? (
+                                <tr className="capa-details-row">
+                                  <td colSpan={5}>
+                                    <div
+                                      className="capa-detail-content"
+                                      id={detailsPanelId}
+                                      aria-live="polite"
+                                    >
+                                      <h3>
+                                        {text.capaDetails} · {capa.no_capa}
+                                      </h3>
+                                      {isLoadingDetails ? (
+                                        <p className="capa-detail-message" role="status">
+                                          {text.loadingDetails}
+                                        </p>
+                                      ) : detailsError ? (
+                                        <p className="capa-detail-error" role="alert">
+                                          {detailsError}
+                                        </p>
+                                      ) : capaDetails?.id === capa.id ? (
+                                        <>
+                                          <section className="capa-detail-description">
+                                            <h4>{text.problemDescription}</h4>
+                                            <p>
+                                              {capaDetails.deskripsi_masalah?.trim() ||
+                                                text.noDescription}
+                                            </p>
+                                          </section>
+                                          <section className="capa-detail-attachments">
+                                            <h4>{text.attachments}</h4>
+                                            {capaDetails.foto_masalah_url ||
+                                            capaDetails.file_supplier_url ? (
+                                              <div className="capa-attachment-actions">
+                                                {capaDetails.foto_masalah_url ? (
+                                                  <button
+                                                    className="capa-attachment-button"
+                                                    type="button"
+                                                    disabled={isOpeningAttachment}
+                                                    onClick={() =>
+                                                      void handleOpenCapaAttachment(
+                                                        capaDetails.foto_masalah_url!,
+                                                        "problem",
+                                                        capa.id,
+                                                        capa.no_capa,
+                                                      )
+                                                    }
+                                                  >
+                                                    {isOpeningAttachment
+                                                      ? text.openingFile
+                                                      : text.openProblemPhoto}
+                                                  </button>
+                                                ) : null}
+                                                {capaDetails.file_supplier_url ? (
+                                                  <button
+                                                    className="capa-attachment-button"
+                                                    type="button"
+                                                    disabled={isOpeningAttachment}
+                                                    onClick={() =>
+                                                      void handleOpenCapaAttachment(
+                                                        capaDetails.file_supplier_url!,
+                                                        "supplier",
+                                                        capa.id,
+                                                        capa.no_capa,
+                                                      )
+                                                    }
+                                                  >
+                                                    {isOpeningAttachment
+                                                      ? text.openingFile
+                                                      : text.openSupplierFile}
+                                                  </button>
+                                                ) : null}
+                                              </div>
+                                            ) : (
+                                              <p className="capa-detail-message">
+                                                {text.noAttachments}
+                                              </p>
+                                            )}
+                                            {attachmentError ? (
+                                              <p className="capa-detail-error" role="alert">
+                                                {attachmentError}
+                                              </p>
+                                            ) : null}
+                                            {attachmentNotice ? (
+                                              <p className="capa-detail-message" role="status">
+                                                {attachmentNotice}
+                                              </p>
+                                            ) : null}
+                                          </section>
+                                          {canRespond ? (
+                                            <section className="capa-response-section">
+                                              <button
+                                                className="capa-response-toggle"
+                                                type="button"
+                                                aria-expanded={isResponseFormOpen}
+                                                aria-controls={
+                                                  isResponseFormOpen
+                                                    ? `${detailsPanelId}-response-form`
+                                                    : undefined
+                                                }
+                                                onClick={() =>
+                                                  setResponseFormCapaId(
+                                                    isResponseFormOpen ? null : capa.id,
+                                                  )
+                                                }
+                                              >
+                                                {isResponseFormOpen
+                                                  ? text.closeResponseForm
+                                                  : capa.status.trim().toLowerCase() === "open"
+                                                    ? text.respondToCapa
+                                                    : text.reviseCapaResponse}
+                                              </button>
+                                              {isResponseFormOpen ? (
+                                                "error" in responseApiConfig ? (
+                                                  <p className="capa-detail-error" role="alert">
+                                                    {responseApiConfig.error}
+                                                  </p>
+                                                ) : (
+                                                  <CapaResponseForm
+                                                    apiBaseUrl={responseApiConfig.url}
+                                                    capa={{
+                                                      id: capa.id,
+                                                      noCapa: capa.no_capa,
+                                                      theme: capa.tema_masalah,
+                                                      findingDate: capa.tanggal_temuan,
+                                                      description:
+                                                        capaDetails.deskripsi_masalah,
+                                                    }}
+                                                    initialValues={capaDetails.responseValues}
+                                                    language={language}
+                                                    token={session.token}
+                                                    tokenType={session.token_type}
+                                                    expiresAt={session.expires_at}
+                                                    onCancel={() =>
+                                                      setResponseFormCapaId(null)
+                                                    }
+                                                    onSessionExpired={() => {
+                                                      clearPersistedSession();
+                                                      setCapas([]);
+                                                      setExpandedCapaId(null);
+                                                      setResponseFormCapaId(null);
+                                                      setCapaDetails(null);
+                                                      setLoginError(text.sessionExpired);
+                                                    }}
+                                                    onSubmitted={(data) => {
+                                                      const updatedDetails =
+                                                        parseCapaDetails({ data });
+                                                      if (updatedDetails) {
+                                                        setCapaDetails(updatedDetails);
+                                                      }
+                                                      setCapas((current) =>
+                                                        current.map((item) =>
+                                                          item.id === capa.id
+                                                            ? { ...item, status: "Review" }
+                                                            : item,
+                                                        ),
+                                                      );
+                                                      setResponseFormCapaId(null);
+                                                      void loadCapas(
+                                                        session,
+                                                        responseApiConfig,
+                                                      );
+                                                    }}
+                                                    id={`${detailsPanelId}-response-form`}
+                                                  />
+                                                )
+                                              ) : null}
+                                            </section>
+                                          ) : null}
+                                        </>
+                                      ) : null}
+                                    </div>
+                                  </td>
+                                </tr>
+                              ) : null}
+                            </Fragment>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -925,7 +1710,11 @@ export default function Home() {
                 />
               </div>
 
-              {loginError && <p className="login-error" role="alert">{loginError}</p>}
+              {visibleLoginError ? (
+                <p className="login-error" role="alert">
+                  {visibleLoginError}
+                </p>
+              ) : null}
 
               <button className="submit-button" type="submit" disabled={isSubmitting}>
                 {isSubmitting ? text.checking : text.login}
