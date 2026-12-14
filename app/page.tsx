@@ -17,8 +17,6 @@ type Supplier = {
 };
 
 type SupplierSession = {
-  token: string;
-  token_type: string;
   expires_at: string;
   supplier: Supplier;
 };
@@ -36,6 +34,8 @@ type Capa = {
   tema_masalah: string;
   tanggal_temuan: string;
   status: string;
+  issued_at?: string | null;
+  created_at?: string | null;
 };
 
 type CapaDetails = Capa & {
@@ -78,6 +78,16 @@ const translations = {
     invalidLoginFormat: "Format respons login dari server tidak sesuai.",
     invalidTokenExpiry:
       "Server mengembalikan token dengan waktu kedaluwarsa yang tidak valid.",
+    otpTitle: "Verifikasi email",
+    otpDescription: (email: string) =>
+      `Masukkan kode 6 digit yang dikirim ke ${email}. Kode berlaku selama 5 menit.`,
+    otpLabel: "Kode OTP",
+    otpPlaceholder: "6 digit",
+    otpVerify: "Verifikasi dan masuk",
+    otpResend: "Kirim ulang kode",
+    otpResending: "Mengirim kode...",
+    otpSent: "Kode OTP baru sudah dikirim ke email terdaftar.",
+    otpBack: "Kembali ke login",
     logoutNotConfirmed:
       "Sesi di portal sudah dihapus, tetapi server belum mengonfirmasi logout.",
     cannotReachBackendForLogout:
@@ -102,6 +112,20 @@ const translations = {
       `Grafik status CAPA: ${open} belum ditutup, ${closed} ditutup.`,
     statusChartEmpty: "Grafik akan terisi setelah CAPA tersedia.",
     statusChartLoading: "Memuat data grafik...",
+    monthlyIssuedTitle: "CAPA terbit per bulan",
+    monthlyIssuedDescription:
+      "Jumlah CAPA per bulan selama 12 bulan terakhir, berdasarkan tanggal penerbitan.",
+    monthlyIssuedAxisLabel: "Jumlah CAPA",
+    monthlyIssuedTotal: (count: number) => `${count} CAPA`,
+    monthlyIssuedAccessibility: (summary: string) =>
+      `Grafik penerbitan CAPA per bulan: ${summary}.`,
+    monthlyIssuedPeak: (count: number) => `Puncak (${count})`,
+    monthlyIssuedLowest: (count: number) => `Terendah (${count})`,
+    monthlyIssuedNoDates:
+      "Tanggal penerbitan CAPA belum tersedia dari API. Minta backend mengirimkan issued_at atau created_at.",
+    monthlyIssuedPartialDates: (count: number) =>
+      `${count} CAPA tidak memiliki tanggal terbit; grafik hanya menghitung data yang tersedia.`,
+    monthlyIssuedEmpty: "Tidak ada CAPA terbit dalam 12 bulan terakhir.",
     viewDetails: "Rincian",
     hideDetails: "Tutup rincian",
     actions: "Tindakan",
@@ -184,6 +208,16 @@ const translations = {
     loginFailed: (status: number) => `Sign-in failed (HTTP ${status}).`,
     invalidLoginFormat: "The login response has an unexpected format.",
     invalidTokenExpiry: "The server returned a token with an invalid expiration time.",
+    otpTitle: "Verify your email",
+    otpDescription: (email: string) =>
+      `Enter the 6-digit code sent to ${email}. The code expires in 5 minutes.`,
+    otpLabel: "One-time code",
+    otpPlaceholder: "6 digits",
+    otpVerify: "Verify and sign in",
+    otpResend: "Resend code",
+    otpResending: "Sending code...",
+    otpSent: "A new code was sent to your registered email.",
+    otpBack: "Back to sign in",
     logoutNotConfirmed:
       "Your portal session was cleared, but the server did not confirm sign-out.",
     cannotReachBackendForLogout:
@@ -208,6 +242,20 @@ const translations = {
       `CAPA status chart: ${open} not closed, ${closed} closed.`,
     statusChartEmpty: "The chart will populate when CAPA data is available.",
     statusChartLoading: "Loading chart data...",
+    monthlyIssuedTitle: "CAPAs issued per month",
+    monthlyIssuedDescription:
+      "CAPAs issued in each of the last 12 months, based on the issue date.",
+    monthlyIssuedAxisLabel: "CAPAs issued",
+    monthlyIssuedTotal: (count: number) => `${count} CAPAs`,
+    monthlyIssuedAccessibility: (summary: string) =>
+      `CAPA issuance by month: ${summary}.`,
+    monthlyIssuedPeak: (count: number) => `Peak (${count})`,
+    monthlyIssuedLowest: (count: number) => `Lowest (${count})`,
+    monthlyIssuedNoDates:
+      "CAPA issue dates are not available from the API. Ask the backend to send issued_at or created_at.",
+    monthlyIssuedPartialDates: (count: number) =>
+      `${count} CAPAs have no issue date; the chart counts only available dates.`,
+    monthlyIssuedEmpty: "No CAPAs were issued in the last 12 months.",
     viewDetails: "Details",
     hideDetails: "Hide details",
     actions: "Action",
@@ -342,21 +390,41 @@ function resolveApiBaseUrl(language: Language): ApiConfig {
     return { error: text.apiNotConfigured };
   }
 
+  const isSameOriginPath =
+    configuredUrl.startsWith("/") && !configuredUrl.startsWith("//");
   let url: URL;
   try {
-    url = new URL(configuredUrl);
+    url = isSameOriginPath
+      ? new URL(configuredUrl, "https://capa.invalid")
+      : new URL(configuredUrl);
   } catch {
+    return { error: text.apiInvalidUrl };
+  }
+
+  if (
+    isSameOriginPath &&
+    (url.origin !== "https://capa.invalid" || url.search || url.hash)
+  ) {
     return { error: text.apiInvalidUrl };
   }
 
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     return { error: text.apiMustUseHttp };
   }
-  if (process.env.NODE_ENV === "production" && url.protocol !== "https:") {
+  if (
+    process.env.NODE_ENV === "production" &&
+    (isSameOriginPath
+      ? typeof window !== "undefined" && window.location.protocol !== "https:"
+      : url.protocol !== "https:")
+  ) {
     return { error: text.apiMustUseHttps };
   }
 
-  return { url: url.toString().replace(/\/+$/, "") };
+  return {
+    url: isSameOriginPath
+      ? url.pathname.replace(/\/+$/, "")
+      : url.toString().replace(/\/+$/, ""),
+  };
 }
 
 function getApiMessage(payload: unknown): string | null {
@@ -368,9 +436,6 @@ function getApiMessage(payload: unknown): string | null {
 function parseLoginResponse(payload: unknown): SupplierSession | null {
   if (!isRecord(payload) || !isRecord(payload.supplier)) return null;
   if (
-    typeof payload.token !== "string" ||
-    typeof payload.token_type !== "string" ||
-    payload.token_type.toLowerCase() !== "bearer" ||
     typeof payload.expires_at !== "string" ||
     typeof payload.supplier.name !== "string" ||
     typeof payload.supplier.email !== "string"
@@ -379,8 +444,6 @@ function parseLoginResponse(payload: unknown): SupplierSession | null {
   }
 
   return {
-    token: payload.token,
-    token_type: payload.token_type,
     expires_at: payload.expires_at,
     supplier: {
       name: payload.supplier.name,
@@ -429,11 +492,24 @@ function getSupplierSessionSnapshot(): SupplierSessionSnapshot {
   }
 
   const session = parseLoginResponse(payload);
+  let storageError: SupplierSessionSnapshot["storageError"] = null;
+  if (session) {
+    try {
+      window.sessionStorage.setItem(
+        supplierSessionStorageKey,
+        JSON.stringify(session),
+      );
+    } catch {
+      storageError = "unavailable";
+    }
+  }
   cachedSupplierSessionSnapshot = {
     ready: true,
     session,
     storageError:
-      session && !Number.isNaN(Date.parse(session.expires_at)) ? null : "invalid",
+      session && !Number.isNaN(Date.parse(session.expires_at))
+        ? storageError
+        : "invalid",
     needsLoad:
       session !== null && !Number.isNaN(Date.parse(session.expires_at)),
   };
@@ -510,13 +586,24 @@ function parseCapaResponse(payload: unknown): Capa[] | null {
     typeof item.no_capa === "string" &&
     typeof item.tema_masalah === "string" &&
     typeof item.tanggal_temuan === "string" &&
-    typeof item.status === "string";
+    typeof item.status === "string" &&
+    (item.issued_at === undefined || isNullableString(item.issued_at)) &&
+    (item.created_at === undefined || isNullableString(item.created_at));
 
   return payload.data.every(isCapa) ? payload.data : null;
 }
 
 function isNullableString(value: unknown): value is string | null {
   return value === null || typeof value === "string";
+}
+
+function getCapaIssuedDate(capa: Capa): Date | null {
+  for (const value of [capa.issued_at, capa.created_at, capa.tanggal_temuan]) {
+    if (typeof value !== "string" || value.trim() === "") continue;
+    const date = new Date(value);
+    if (!Number.isNaN(date.getTime())) return date;
+  }
+  return null;
 }
 
 const responseValueFields = [
@@ -635,8 +722,13 @@ export default function Home() {
         : null;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [otpChallengeId, setOtpChallengeId] = useState<string | null>(null);
+  const [otpEmailHint, setOtpEmailHint] = useState("");
+  const [otpCode, setOtpCode] = useState("");
   const [capas, setCapas] = useState<Capa[]>([]);
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
+  const [isResendingOtp, setIsResendingOtp] = useState(false);
   const [capaError, setCapaError] = useState<string | null>(null);
   const [expandedCapaId, setExpandedCapaId] = useState<Capa["id"] | null>(null);
   const [responseFormCapaId, setResponseFormCapaId] = useState<Capa["id"] | null>(null);
@@ -690,9 +782,9 @@ export default function Home() {
         response = await fetch(`${apiConfig.url}/api/supplier/capas`, {
           headers: {
             Accept: "application/json",
-            Authorization: `${activeSession.token_type} ${activeSession.token}`,
           },
           cache: "no-store",
+          credentials: "include",
         });
       } catch {
         setCapaError(text.cannotReachApi);
@@ -752,6 +844,7 @@ export default function Home() {
   async function handleLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setLoginError(null);
+    setLoginNotice(null);
 
     const apiConfig = resolveApiBaseUrl(language);
     if ("error" in apiConfig) {
@@ -767,8 +860,10 @@ export default function Home() {
         headers: {
           Accept: "application/json",
           "Content-Type": "application/json",
+          "X-CAPA-Auth-Mode": "cookie",
         },
         body: JSON.stringify({ email, password }),
+        credentials: "include",
       });
     } catch {
       setIsSubmitting(false);
@@ -797,6 +892,88 @@ export default function Home() {
     }
 
     const authenticatedSupplier = parseLoginResponse(payload);
+    if (authenticatedSupplier) {
+      if (
+        Number.isNaN(Date.parse(authenticatedSupplier.expires_at)) ||
+        Date.parse(authenticatedSupplier.expires_at) <= Date.now()
+      ) {
+        setLoginError(text.invalidTokenExpiry);
+        return;
+      }
+
+      setPassword("");
+      setOtpCode("");
+      storeSupplierSession(authenticatedSupplier);
+      await loadCapas(authenticatedSupplier, apiConfig);
+      return;
+    }
+
+    if (
+      !isRecord(payload) ||
+      typeof payload.challenge_id !== "string" ||
+      typeof payload.email_hint !== "string"
+    ) {
+      setLoginError(text.invalidLoginFormat);
+      return;
+    }
+
+    setPassword("");
+    setOtpCode("");
+    setOtpChallengeId(payload.challenge_id);
+    setOtpEmailHint(payload.email_hint);
+    setLoginNotice(text.otpDescription(payload.email_hint));
+  }
+
+  async function handleVerifyOtp(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!otpChallengeId) return;
+    setLoginError(null);
+    setLoginNotice(null);
+
+    const apiConfig = resolveApiBaseUrl(language);
+    if ("error" in apiConfig) {
+      setLoginError(apiConfig.error);
+      return;
+    }
+
+    setIsSubmitting(true);
+    let response: Response;
+    try {
+      response = await fetch(
+        `${apiConfig.url}/api/supplier/capas/login/verify-otp`,
+        {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "X-CAPA-Auth-Mode": "cookie",
+          },
+          body: JSON.stringify({ challenge_id: otpChallengeId, code: otpCode }),
+          credentials: "include",
+        },
+      );
+    } catch {
+      setIsSubmitting(false);
+      setLoginError(text.cannotReachBackend);
+      return;
+    }
+
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      setIsSubmitting(false);
+      setLoginError(text.invalidLoginResponse);
+      return;
+    }
+    setIsSubmitting(false);
+
+    if (!response.ok) {
+      setLoginError(getApiMessage(payload) ?? text.loginFailed(response.status));
+      return;
+    }
+
+    const authenticatedSupplier = parseLoginResponse(payload);
     if (!authenticatedSupplier) {
       setLoginError(text.invalidLoginFormat);
       return;
@@ -809,9 +986,54 @@ export default function Home() {
       return;
     }
 
-    setPassword("");
+    setOtpChallengeId(null);
+    setOtpCode("");
     storeSupplierSession(authenticatedSupplier);
     await loadCapas(authenticatedSupplier, apiConfig);
+  }
+
+  async function handleResendOtp() {
+    if (!otpChallengeId || isResendingOtp) return;
+    setLoginError(null);
+    setLoginNotice(null);
+    setIsResendingOtp(true);
+
+    const apiConfig = resolveApiBaseUrl(language);
+    if ("error" in apiConfig) {
+      setLoginError(apiConfig.error);
+      setIsResendingOtp(false);
+      return;
+    }
+
+    try {
+      const response = await fetch(
+        `${apiConfig.url}/api/supplier/capas/login/resend-otp`,
+        {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "X-CAPA-Auth-Mode": "cookie",
+          },
+          body: JSON.stringify({ challenge_id: otpChallengeId }),
+          credentials: "include",
+        },
+      );
+      const payload: unknown = await response.json();
+      if (!response.ok) {
+        setLoginError(getApiMessage(payload) ?? text.loginFailed(response.status));
+        return;
+      }
+
+      if (isRecord(payload) && typeof payload.email_hint === "string") {
+        setOtpEmailHint(payload.email_hint);
+      }
+      setLoginNotice(text.otpSent);
+    } catch {
+      setLoginError(text.cannotReachBackend);
+    } finally {
+      setIsResendingOtp(false);
+    }
   }
 
   async function handleRefreshCapas() {
@@ -872,9 +1094,9 @@ export default function Home() {
           {
             headers: {
               Accept: "application/json",
-              Authorization: `${session.token_type} ${session.token}`,
             },
             cache: "no-store",
+            credentials: "include",
           },
         );
       } catch {
@@ -942,7 +1164,7 @@ export default function Home() {
       return;
     }
 
-    const apiBase = new URL(apiConfig.url);
+    const apiBase = new URL(apiConfig.url, window.location.origin);
     let fileUrl: URL;
     try {
       fileUrl = new URL(attachmentUrl, apiBase);
@@ -955,6 +1177,7 @@ export default function Home() {
       fileUrl.pathname !==
         new URL(
           `${apiConfig.url}/api/supplier/capas/${encodeURIComponent(String(capaId))}/attachments/${type}`,
+          window.location.origin,
         ).pathname ||
       fileUrl.search ||
       fileUrl.hash
@@ -977,9 +1200,9 @@ export default function Home() {
         response = await fetch(fileUrl, {
           headers: {
             Accept: "*/*",
-            Authorization: `${session.token_type} ${session.token}`,
           },
           cache: "no-store",
+          credentials: "include",
         });
       } catch {
         fileWindow.close();
@@ -1056,7 +1279,6 @@ export default function Home() {
   async function handleLogout() {
     if (!session) return;
 
-    const activeSession = session;
     const storedSessionRemoved = removeStoredSupplierSession();
     setCapas([]);
     setExpandedCapaId(null);
@@ -1081,8 +1303,8 @@ export default function Home() {
         method: "POST",
         headers: {
           Accept: "application/json",
-          Authorization: `${activeSession.token_type} ${activeSession.token}`,
         },
+        credentials: "include",
       });
     } catch {
       setLoginError(text.cannotReachBackendForLogout);
@@ -1120,6 +1342,82 @@ export default function Home() {
     const closedChartLength =
       capas.length === 0 ? 0 : (closedCapaCount / capas.length) * chartCircumference;
     const responseApiConfig = resolveApiBaseUrl(language);
+    const currentDate = new Date();
+    const issuedMonthCounts = new Map<string, number>();
+    let missingIssuedDateCount = 0;
+    for (const capa of capas) {
+      const issuedDate = getCapaIssuedDate(capa);
+      if (!issuedDate) {
+        missingIssuedDateCount += 1;
+        continue;
+      }
+
+      const monthKey = `${issuedDate.getUTCFullYear()}-${String(
+        issuedDate.getUTCMonth() + 1,
+      ).padStart(2, "0")}`;
+      issuedMonthCounts.set(monthKey, (issuedMonthCounts.get(monthKey) ?? 0) + 1);
+    }
+    const monthlyIssuedData = Array.from({ length: 12 }, (_, index) => {
+      const monthDate = new Date(
+        Date.UTC(currentDate.getUTCFullYear(), currentDate.getUTCMonth() - 11 + index, 1),
+      );
+      const monthKey = `${monthDate.getUTCFullYear()}-${String(
+        monthDate.getUTCMonth() + 1,
+      ).padStart(2, "0")}`;
+      return {
+        key: monthKey,
+        label: new Intl.DateTimeFormat(language === "id" ? "id-ID" : "en-US", {
+          month: "short",
+          year: "2-digit",
+          timeZone: "UTC",
+        }).format(monthDate),
+        count: issuedMonthCounts.get(monthKey) ?? 0,
+      };
+    });
+    const monthlyIssuedTotal = monthlyIssuedData.reduce(
+      (total, month) => total + month.count,
+      0,
+    );
+    const maxMonthlyIssuedCount = Math.max(
+      0,
+      ...monthlyIssuedData.map((month) => month.count),
+    );
+    const monthlyChartWidth = 800;
+    const monthlyChartHeight = 320;
+    const monthlyChartLeft = 56;
+    const monthlyChartRight = 20;
+    const monthlyChartTop = 18;
+    const monthlyChartBottom = 270;
+    const monthlyChartPlotWidth =
+      monthlyChartWidth - monthlyChartLeft - monthlyChartRight;
+    const monthlyChartPlotHeight = monthlyChartBottom - monthlyChartTop;
+    const monthlyChartTickStep = Math.max(1, Math.ceil(maxMonthlyIssuedCount / 4));
+    const monthlyChartScaleMax = monthlyChartTickStep * 4;
+    const monthlyChartPoints = monthlyIssuedData.map((month, index) => ({
+      ...month,
+      x:
+        monthlyChartLeft +
+        (index / (monthlyIssuedData.length - 1)) * monthlyChartPlotWidth,
+      y:
+        monthlyChartBottom -
+        (month.count / monthlyChartScaleMax) * monthlyChartPlotHeight,
+    }));
+    const monthlyChartLinePath = monthlyChartPoints
+      .map((point, index) => `${index === 0 ? "M" : "L"} ${point.x} ${point.y}`)
+      .join(" ");
+    const monthlyChartPeak = monthlyChartPoints.reduce((peak, point) =>
+      point.count > peak.count ? point : peak,
+    );
+    const monthlyChartLowest = monthlyChartPoints
+      .filter((point) => point.count > 0 && point.count < monthlyChartPeak.count)
+      .reduce<typeof monthlyChartPoints[number] | null>(
+        (lowest, point) =>
+          lowest === null || point.count < lowest.count ? point : lowest,
+        null,
+      );
+    const monthlyIssuedSummary = monthlyIssuedData
+      .map((month) => `${month.label}: ${month.count}`)
+      .join(", ");
 
     return (
       <main className="dashboard-page">
@@ -1272,6 +1570,168 @@ export default function Home() {
                 <strong className="dashboard-metric-value">{closedCapaCount}</strong>
                 <span className="dashboard-metric-label">{text.closedCapas}</span>
               </article>
+            </section>
+
+            <section
+              className="monthly-chart-panel"
+              aria-labelledby="monthly-chart-heading"
+            >
+              <header className="status-chart-header">
+                <div>
+                  <h2 id="monthly-chart-heading">{text.monthlyIssuedTitle}</h2>
+                  <p>{text.monthlyIssuedDescription}</p>
+                </div>
+                <span className="status-chart-total">
+                  {text.monthlyIssuedTotal(monthlyIssuedTotal)}
+                </span>
+              </header>
+
+              <div
+                className="monthly-chart-scroll"
+                role="img"
+                aria-label={text.monthlyIssuedAccessibility(monthlyIssuedSummary)}
+              >
+                <svg
+                  className="monthly-chart-svg"
+                  viewBox={`0 0 ${monthlyChartWidth} ${monthlyChartHeight}`}
+                  width={monthlyChartWidth}
+                  height={monthlyChartHeight}
+                  aria-hidden="true"
+                >
+                  <text
+                    x="16"
+                    y="144"
+                    transform="rotate(-90 16 144)"
+                    textAnchor="middle"
+                    fill="#63747b"
+                    fontSize="12"
+                  >
+                    {text.monthlyIssuedAxisLabel}
+                  </text>
+                  {Array.from({ length: 5 }, (_, index) => {
+                    const value = monthlyChartTickStep * index;
+                    const y =
+                      monthlyChartBottom -
+                      (value / monthlyChartScaleMax) * monthlyChartPlotHeight;
+                    return (
+                      <g key={value}>
+                        <line
+                          x1={monthlyChartLeft}
+                          y1={y}
+                          x2={monthlyChartWidth - monthlyChartRight}
+                          y2={y}
+                          stroke="#dce4e5"
+                          strokeWidth="1"
+                        />
+                        <text
+                          x={monthlyChartLeft - 10}
+                          y={y + 4}
+                          textAnchor="end"
+                          fill="#63747b"
+                          fontSize="12"
+                        >
+                          {value}
+                        </text>
+                      </g>
+                    );
+                  })}
+                  {monthlyChartPoints.map((point) => (
+                    <line
+                      key={`grid-${point.key}`}
+                      x1={point.x}
+                      y1={monthlyChartTop}
+                      x2={point.x}
+                      y2={monthlyChartBottom}
+                      stroke="#e5eaeb"
+                      strokeWidth="1"
+                    />
+                  ))}
+                  <line
+                    x1={monthlyChartLeft}
+                    y1={monthlyChartBottom}
+                    x2={monthlyChartWidth - monthlyChartRight}
+                    y2={monthlyChartBottom}
+                    stroke="#aab7bb"
+                    strokeWidth="1"
+                  />
+                  <path
+                    d={monthlyChartLinePath}
+                    fill="none"
+                    stroke="#3568ff"
+                    strokeWidth="3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  {monthlyChartPoints.map((point) => (
+                    <g key={`point-${point.key}`}>
+                      <circle
+                        cx={point.x}
+                        cy={point.y}
+                        r="4.5"
+                        fill="#3568ff"
+                        stroke="#fff"
+                        strokeWidth="1.5"
+                      />
+                      <text
+                        x={point.x}
+                        y={monthlyChartBottom + 24}
+                        textAnchor="middle"
+                        fill="#63747b"
+                        fontSize="11"
+                      >
+                        {point.label}
+                      </text>
+                    </g>
+                  ))}
+                  {maxMonthlyIssuedCount > 0 ? (
+                    <text
+                      x={monthlyChartPeak.x > monthlyChartWidth - 150
+                        ? monthlyChartPeak.x - 10
+                        : monthlyChartPeak.x + 10}
+                      y={Math.max(monthlyChartTop + 14, monthlyChartPeak.y - 10)}
+                      textAnchor={
+                        monthlyChartPeak.x > monthlyChartWidth - 150 ? "end" : "start"
+                      }
+                      fill="#344b57"
+                      fontSize="12"
+                      fontWeight="600"
+                    >
+                      {text.monthlyIssuedPeak(monthlyChartPeak.count)}
+                    </text>
+                  ) : null}
+                  {monthlyChartLowest ? (
+                    <text
+                      x={monthlyChartLowest.x > monthlyChartWidth - 150
+                        ? monthlyChartLowest.x - 10
+                        : monthlyChartLowest.x + 10}
+                      y={Math.min(
+                        monthlyChartBottom - 8,
+                        monthlyChartLowest.y + 18,
+                      )}
+                      textAnchor={
+                        monthlyChartLowest.x > monthlyChartWidth - 150
+                          ? "end"
+                          : "start"
+                      }
+                      fill="#344b57"
+                      fontSize="12"
+                      fontWeight="600"
+                    >
+                      {text.monthlyIssuedLowest(monthlyChartLowest.count)}
+                    </text>
+                  ) : null}
+                </svg>
+              </div>
+
+              {missingIssuedDateCount > 0 ? (
+                <p className="monthly-chart-note" role="status">
+                  {monthlyIssuedTotal === 0 && missingIssuedDateCount === capas.length
+                    ? text.monthlyIssuedNoDates
+                    : text.monthlyIssuedPartialDates(missingIssuedDateCount)}
+                </p>
+              ) : monthlyIssuedTotal === 0 ? (
+                <p className="monthly-chart-note">{text.monthlyIssuedEmpty}</p>
+              ) : null}
             </section>
 
             <div className="dashboard-data-grid">
@@ -1583,8 +2043,6 @@ export default function Home() {
                                                     }}
                                                     initialValues={capaDetails.responseValues}
                                                     language={language}
-                                                    token={session.token}
-                                                    tokenType={session.token_type}
                                                     expiresAt={session.expires_at}
                                                     onCancel={() =>
                                                       setResponseFormCapaId(null)
@@ -1668,62 +2126,127 @@ export default function Home() {
           </div>
           <div className="login-card">
             <p className="form-eyebrow">{text.supplierAccount}</p>
-            <h2 id="login-heading">{text.loginTitle}</h2>
-            <p className="form-description">{text.loginDescription}</p>
+            <h2 id="login-heading">
+              {otpChallengeId ? text.otpTitle : text.loginTitle}
+            </h2>
+            <p className="form-description">
+              {otpChallengeId
+                ? text.otpDescription(otpEmailHint)
+                : text.loginDescription}
+            </p>
 
-            <form className="login-form" onSubmit={handleLogin}>
-              <label htmlFor="supplier-email">{text.email}</label>
-              <div className="input-wrap">
-                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <rect x="2.5" y="4" width="15" height="12" rx="2" stroke="currentColor" strokeWidth="1.5" />
-                  <path d="m3.5 5 6.5 5 6.5-5" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-                </svg>
-                <input
-                  id="supplier-email"
-                  name="email"
-                  type="email"
-                  autoComplete="username"
-                  placeholder="nama@perusahaan.co.id"
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                  required
-                />
-              </div>
+            <form
+              className="login-form"
+              onSubmit={otpChallengeId ? handleVerifyOtp : handleLogin}
+            >
+              {otpChallengeId ? (
+                <>
+                  <label htmlFor="supplier-otp">{text.otpLabel}</label>
+                  <input
+                    id="supplier-otp"
+                    name="code"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    placeholder={text.otpPlaceholder}
+                    value={otpCode}
+                    onChange={(event) =>
+                      setOtpCode(event.currentTarget.value.replace(/\D/g, "").slice(0, 6))
+                    }
+                    pattern="[0-9]{6}"
+                    maxLength={6}
+                    required
+                  />
+                </>
+              ) : (
+                <>
+                  <label htmlFor="supplier-email">{text.email}</label>
+                  <div className="input-wrap">
+                    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                      <rect x="2.5" y="4" width="15" height="12" rx="2" stroke="currentColor" strokeWidth="1.5" />
+                      <path d="m3.5 5 6.5 5 6.5-5" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+                    </svg>
+                    <input
+                      id="supplier-email"
+                      name="email"
+                      type="email"
+                      autoComplete="username"
+                      placeholder="nama@perusahaan.co.id"
+                      value={email}
+                      onChange={(event) => setEmail(event.target.value)}
+                      required
+                    />
+                  </div>
 
-              <label className="password-label" htmlFor="supplier-password">
-                {text.password}
-              </label>
-              <div className="input-wrap">
-                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <rect x="3.5" y="8.5" width="13" height="9" rx="2" stroke="currentColor" strokeWidth="1.5" />
-                  <path d="M6.5 8.5V6a3.5 3.5 0 1 1 7 0v2.5" stroke="currentColor" strokeWidth="1.5" />
-                </svg>
-                <input
-                  id="supplier-password"
-                  name="password"
-                  type="password"
-                  autoComplete="current-password"
-                  placeholder={text.passwordPlaceholder}
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  required
-                />
-              </div>
+                  <label className="password-label" htmlFor="supplier-password">
+                    {text.password}
+                  </label>
+                  <div className="input-wrap">
+                    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                      <rect x="3.5" y="8.5" width="13" height="9" rx="2" stroke="currentColor" strokeWidth="1.5" />
+                      <path d="M6.5 8.5V6a3.5 3.5 0 1 1 7 0v2.5" stroke="currentColor" strokeWidth="1.5" />
+                    </svg>
+                    <input
+                      id="supplier-password"
+                      name="password"
+                      type="password"
+                      autoComplete="current-password"
+                      placeholder={text.passwordPlaceholder}
+                      value={password}
+                      onChange={(event) => setPassword(event.target.value)}
+                      required
+                    />
+                  </div>
+                </>
+              )}
 
               {visibleLoginError ? (
                 <p className="login-error" role="alert">
                   {visibleLoginError}
                 </p>
               ) : null}
+              {loginNotice ? (
+                <p className="login-success" role="status">{loginNotice}</p>
+              ) : null}
 
               <button className="submit-button" type="submit" disabled={isSubmitting}>
-                {isSubmitting ? text.checking : text.login}
+                {isSubmitting
+                  ? text.checking
+                  : otpChallengeId
+                    ? text.otpVerify
+                    : text.login}
                 {!isSubmitting && (
                   <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
                     <path d="M4 10h12m-5-5 5 5-5 5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
                 )}
               </button>
+
+              {otpChallengeId ? (
+                <>
+                  <button
+                    className="response-form-secondary"
+                    type="button"
+                    onClick={() => void handleResendOtp()}
+                    disabled={isResendingOtp || isSubmitting}
+                  >
+                    {isResendingOtp ? text.otpResending : text.otpResend}
+                  </button>
+                  <button
+                    className="response-form-secondary"
+                    type="button"
+                    onClick={() => {
+                      setOtpChallengeId(null);
+                      setOtpCode("");
+                      setLoginError(null);
+                      setLoginNotice(null);
+                    }}
+                    disabled={isSubmitting || isResendingOtp}
+                  >
+                    {text.otpBack}
+                  </button>
+                </>
+              ) : null}
             </form>
           </div>
 

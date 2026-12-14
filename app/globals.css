@@ -808,6 +808,34 @@ input {
   line-height: 1.5;
 }
 
+.monthly-chart-panel {
+  margin-bottom: 18px;
+  border: 1px solid #e3ebe7;
+  border-radius: 15px;
+  padding: 20px 22px;
+  background: #fff;
+  box-shadow: 0 8px 26px rgba(27, 57, 55, 0.035);
+}
+
+.monthly-chart-scroll {
+  overflow-x: auto;
+  padding-top: 20px;
+}
+
+.monthly-chart-svg {
+  display: block;
+  width: 100%;
+  min-width: 720px;
+  height: auto;
+}
+
+.monthly-chart-note {
+  margin: 12px 0 0;
+  color: #879492;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
 .capa-panel {
   overflow: hidden;
   margin-bottom: 12px;
@@ -1669,6 +1697,11 @@ textarea.response-form-input {
   }
 
   .status-chart-panel {
+    margin-bottom: 14px;
+    padding: 16px;
+  }
+
+  .monthly-chart-panel {
     margin-bottom: 14px;
     padding: 16px;
   }

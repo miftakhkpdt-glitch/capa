@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
 
 type Language = "id" | "en";
 type WhyField =
@@ -32,8 +32,6 @@ type Props = {
   };
   initialValues: ResponseValues;
   language: Language;
-  token: string;
-  tokenType: string;
   expiresAt: string;
   onCancel: () => void;
   onSessionExpired: () => void;
@@ -138,7 +136,8 @@ const copy = {
     celebration: "Catatan sosialisasi / perayaan tim",
     supplierPic: "Nama PIC / penanggung jawab supplier",
     implementationDate: "Tanggal implementasi perbaikan",
-    attachment: "Lampiran jawaban (PDF/JPG/PNG, maks. 10 MB)",
+    attachment: "Lampiran jawaban (wajib format PDF, maks. 10 MB)",
+    pdfOnlyAttachment: "File lampiran harus berformat PDF (.pdf).",
     back: "Kembali",
     next: "Lanjut",
     submit: "Kirim tanggapan ke Quality",
@@ -148,6 +147,8 @@ const copy = {
     sessionExpired: "Sesi berakhir. Silakan masuk kembali.",
     cannotReachApi: "Tidak dapat menghubungi API CAPA. Periksa koneksi dan CORS.",
     invalidResponse: "Respons dari server tidak valid.",
+    codeInputNotAllowed:
+      "Kode atau skrip tidak boleh dimasukkan. Hapus kode dari isian sebelum melanjutkan.",
     submitFailed: (status: number) => `Gagal mengirim tanggapan (HTTP ${status}).`,
   },
   en: {
@@ -194,7 +195,8 @@ const copy = {
     celebration: "Team socialization / celebration notes",
     supplierPic: "Supplier PIC / person in charge",
     implementationDate: "Corrective action implementation date",
-    attachment: "Response attachment (PDF/JPG/PNG, max. 10 MB)",
+    attachment: "Response attachment (PDF format only, max. 10 MB)",
+    pdfOnlyAttachment: "Attachment file must be in PDF format (.pdf).",
     back: "Back",
     next: "Next",
     submit: "Submit response to Quality",
@@ -204,9 +206,28 @@ const copy = {
     sessionExpired: "Your session expired. Please sign in again.",
     cannotReachApi: "Unable to reach the CAPA API. Check the connection and CORS.",
     invalidResponse: "The server returned an invalid response.",
+    codeInputNotAllowed:
+      "Code or scripts are not allowed. Remove code from the fields before continuing.",
     submitFailed: (status: number) => `Response submission failed (HTTP ${status}).`,
   },
 } as const;
+
+const codeLikePatterns = [
+  /<\s*\/?\s*(?:script|iframe|object|embed|style|svg|html|body)\b/i,
+  /<\?(?:php|=)?|<%=?/i,
+  /\b(?:javascript|vbscript)\s*:/i,
+  /\b(?:function|class|const|let|var|def)\s+[A-Za-z_$][\w$]*/i,
+  /\b(?:console\.(?:log|warn|error)|System\.out\.print(?:ln)?|print|printf|echo)\s*\(/i,
+  /\b(?:SELECT\s+[\s\S]+?\s+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|DROP\s+(?:TABLE|DATABASE)|UNION\s+SELECT)\b/i,
+  /^\s*#include\s*[<"]/m,
+  /\b(?:using\s+System|public\s+(?:static|class)|package\s+[\w.]+)\b/i,
+  /\b(?:if|for|while|switch)\s*\([^)]*\)\s*\{/i,
+  /=>\s*(?:\{|[A-Za-z_$])/,
+];
+
+function isCodeLikeInput(value: string): boolean {
+  return codeLikePatterns.some((pattern) => pattern.test(value));
+}
 
 function initialText(values: ResponseValues, key: string): string {
   return values[key] ?? "";
@@ -293,6 +314,12 @@ function parseActionValues(
   return result;
 }
 
+function isPdfFile(file: File): boolean {
+  const hasPdfExtension = file.name.toLowerCase().endsWith(".pdf");
+  const hasValidMime = file.type === "" || file.type === "application/pdf";
+  return hasPdfExtension && hasValidMime;
+}
+
 function Field({
   label,
   name,
@@ -356,8 +383,6 @@ export default function CapaResponseForm({
   capa,
   initialValues,
   language,
-  token,
-  tokenType,
   expiresAt,
   onCancel,
   onSessionExpired,
@@ -386,11 +411,35 @@ export default function CapaResponseForm({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  function findCodeInput(
+    container: ParentNode,
+  ): HTMLInputElement | HTMLTextAreaElement | null {
+    const textControls = container.querySelectorAll<
+      HTMLInputElement | HTMLTextAreaElement
+    >('input:not([type]), input[type="text"], textarea');
+    let firstInvalid: HTMLInputElement | HTMLTextAreaElement | null = null;
+
+    textControls.forEach((control) => {
+      const containsCode = isCodeLikeInput(control.value);
+      control.setCustomValidity(containsCode ? text.codeInputNotAllowed : "");
+      if (containsCode && firstInvalid === null) firstInvalid = control;
+    });
+
+    return firstInvalid;
+  }
+
   function validateStep(stepNumber: number): boolean {
     const panel = formRef.current?.querySelector<HTMLElement>(
       `[data-response-step="${stepNumber}"]`,
     );
     if (!panel) return true;
+
+    const codeInput = findCodeInput(panel);
+    if (codeInput) {
+      setError(text.codeInputNotAllowed);
+      codeInput.reportValidity();
+      return false;
+    }
 
     const invalidControl = Array.from(
       panel.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
@@ -401,6 +450,17 @@ export default function CapaResponseForm({
 
     invalidControl.reportValidity();
     return false;
+  }
+
+  function handleFormInput(event: FormEvent<HTMLFormElement>) {
+    const control = event.target;
+    if (
+      control instanceof HTMLTextAreaElement ||
+      (control instanceof HTMLInputElement &&
+        (control.type === "text" || control.type === ""))
+    ) {
+      control.setCustomValidity("");
+    }
   }
 
   function changeStep(nextStep: number) {
@@ -429,12 +489,43 @@ export default function CapaResponseForm({
     });
   }
 
+  function handleAttachmentChange(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) {
+      input.setCustomValidity("");
+      return;
+    }
+
+    if (!isPdfFile(file)) {
+      input.value = "";
+      setError(text.pdfOnlyAttachment);
+      return;
+    }
+
+    input.setCustomValidity("");
+    setError((current) => (current === text.pdfOnlyAttachment ? null : current));
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
     setSuccess(null);
 
     const form = event.currentTarget;
+    const codeInput = findCodeInput(form);
+    if (codeInput) {
+      setError(text.codeInputNotAllowed);
+      const invalidStep = Number(
+        codeInput.closest<HTMLElement>("[data-response-step]")?.dataset.responseStep,
+      );
+      if (invalidStep) {
+        setStep(invalidStep);
+        window.requestAnimationFrame(() => codeInput.reportValidity());
+      }
+      return;
+    }
+
     const invalidControl = Array.from(
       form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
         "[required]",
@@ -446,6 +537,16 @@ export default function CapaResponseForm({
       );
       if (invalidStep) setStep(invalidStep);
       window.requestAnimationFrame(() => invalidControl.reportValidity());
+      return;
+    }
+
+    const attachmentInput = form.elements.namedItem("file_supplier");
+    if (
+      attachmentInput instanceof HTMLInputElement &&
+      attachmentInput.files?.[0] &&
+      !isPdfFile(attachmentInput.files[0])
+    ) {
+      setError(text.pdfOnlyAttachment);
       return;
     }
 
@@ -468,9 +569,9 @@ export default function CapaResponseForm({
             method: "POST",
             headers: {
               Accept: "application/json",
-              Authorization: `${tokenType} ${token}`,
             },
             body: formData,
+            credentials: "include",
           },
         );
       } catch {
@@ -596,7 +697,13 @@ export default function CapaResponseForm({
         ))}
       </ol>
 
-      <form ref={formRef} className="response-form" onSubmit={handleSubmit} noValidate>
+      <form
+        ref={formRef}
+        className="response-form"
+        onInput={handleFormInput}
+        onSubmit={handleSubmit}
+        noValidate
+      >
         <div data-response-step="1" hidden={step !== 1}>
           <div className="response-form-summary">
             <dl>
@@ -814,7 +921,13 @@ export default function CapaResponseForm({
             <Field label={text.implementationDate} name="tanggal_implementasi" type="date" initialValue={dateValue(initialValues.tanggal_implementasi)} required />
             <label className="response-form-field response-form-field-full">
               <span>{text.attachment}</span>
-              <input className="response-form-input" type="file" name="file_supplier" accept=".pdf,.jpg,.jpeg,.png" />
+              <input
+                className="response-form-input"
+                type="file"
+                name="file_supplier"
+                accept=".pdf,application/pdf"
+                onChange={handleAttachmentChange}
+              />
             </label>
           </div>
         </div>

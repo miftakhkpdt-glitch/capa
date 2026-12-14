@@ -1,0 +1,17 @@
+services:
+  capa-portal:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE_URL: /qualisync
+    restart: unless-stopped
+    expose:
+      - "3000"
+    networks:
+      - developer-box
+
+networks:
+  developer-box:
+    external: true
+    name: developer-box_default
